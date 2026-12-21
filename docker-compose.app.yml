@@ -1,0 +1,71 @@
+# F14-S2 — runs the built images locally on top of the dev infrastructure:
+#   export JWT_ACCESS_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+#   docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+# Web on http://localhost:3000, API on http://localhost:4000, email in Mailpit (localhost:8025).
+# Without an ANTHROPIC_API_KEY the AI features are off; for a keyless click-through with canned
+# demo answers set APP_NODE_ENV=development and LLM_PROVIDER=demo (refused in production mode).
+# No secret has a default here: JWT_ACCESS_SECRET must come from your shell, never this file.
+
+x-api-env: &api-env
+  NODE_ENV: ${APP_NODE_ENV:-production}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-aiinterviewer}:${POSTGRES_PASSWORD:-aiinterviewer}@postgres:5432/${POSTGRES_DB:-aiinterviewer}
+  REDIS_URL: redis://redis:6379
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in your shell (32+ random characters)}
+  CORS_ORIGINS: http://localhost:3000
+  WEB_APP_URL: http://localhost:3000
+  SMTP_HOST: mailpit
+  SMTP_PORT: 1025
+  LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  # Uploads are shared by the API and the worker (cloud storage replaces this with F14-S6).
+  STORAGE_LOCAL_DIR: /app/storage
+
+services:
+  migrate:
+    build: { context: ., dockerfile: apps/api/Dockerfile, target: migrate }
+    image: aiinterviewer-migrate:local
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aiinterviewer}:${POSTGRES_PASSWORD:-aiinterviewer}@postgres:5432/${POSTGRES_DB:-aiinterviewer}
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: 'no'
+
+  api:
+    build: { context: ., dockerfile: apps/api/Dockerfile, target: api }
+    image: aiinterviewer-api:local
+    environment: *api-env
+    ports:
+      - '${API_PORT:-4000}:4000'
+    volumes:
+      - app-storage:/app/storage
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., dockerfile: apps/api/Dockerfile, target: worker }
+    image: aiinterviewer-worker:local
+    environment: *api-env
+    volumes:
+      - app-storage:/app/storage
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:4000}
+    image: aiinterviewer-web:local
+    ports:
+      - '${WEB_PORT:-3000}:3000'
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  app-storage:

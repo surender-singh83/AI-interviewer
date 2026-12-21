@@ -1,0 +1,13 @@
+node_modules
+dist
+.next
+.turbo
+coverage
+pnpm-lock.yaml
+**/prisma/migrations
+
+# Hand-maintained docs and guardrail hooks — keep their existing formatting
+.claude
+CLAUDE.md
+next-env.d.ts
+apps/api/src/generated

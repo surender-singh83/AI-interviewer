@@ -1,0 +1,8 @@
+# F12-S14 — ZAP baseline rule overrides (rule id, action, reason). Everything else uses ZAP's
+# default (WARN). Raise a rule to FAIL once it is clean, so it cannot regress.
+10020	FAIL	Anti-clickjacking header (X-Frame-Options / frame-ancestors)
+10021	FAIL	X-Content-Type-Options header missing
+10035	FAIL	Strict-Transport-Security header not set
+10038	FAIL	Content Security Policy header not set
+10063	FAIL	Permissions Policy header not set
+90022	FAIL	Application error disclosure

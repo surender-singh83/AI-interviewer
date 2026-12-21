@@ -1,0 +1,21 @@
+# Keep build contexts small and free of secrets (F14-S2).
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/coverage
+**/test-results
+**/playwright-report
+**/storage
+apps/api/src/generated
+apps/api/evals/reports
+.git
+.github
+.husky
+.zap
+load
+docs
+**/.env
+**/.env.*
+!**/.env.example
+**/*.log

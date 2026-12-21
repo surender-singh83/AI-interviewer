@@ -1,0 +1,61 @@
+# F12-S13 / S14 — security checks. Fails on a leaked secret or a high/critical vulnerability in a
+# production dependency. The ZAP baseline scan runs on demand against a deployed environment.
+# The full CI/CD pipeline (build, test, deploy) arrives with F14.
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 4 * * 1' # weekly, for advisories published after the last change
+  workflow_dispatch:
+    inputs:
+      zap_target:
+        description: 'Base URL to scan with OWASP ZAP (staging only)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: >
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.28.0
+          git /repo --config /repo/.gitleaks.toml --redact --verbose --exit-code 1
+
+  dependencies:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: pnpm audit (production dependencies, high and critical)
+        run: pnpm audit --prod --audit-level=high
+
+  zap-baseline:
+    name: OWASP ZAP baseline
+    if: github.event_name == 'workflow_dispatch' && inputs.zap_target != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ZAP baseline scan
+        run: >
+          docker run --rm -v "$PWD/.zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable
+          zap-baseline.py -t "${{ inputs.zap_target }}" -c rules.tsv -r zap-report.html -I
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: .zap/zap-report.html

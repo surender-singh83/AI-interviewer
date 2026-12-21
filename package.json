@@ -1,0 +1,40 @@
+{
+  "name": "aiinterviewer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AI-conducted, text-based job interviews with evidence-backed, human-reviewed scoring.",
+  "type": "module",
+  "packageManager": "pnpm@12.14.0",
+  "engines": {
+    "node": ">=24.11.0",
+    "pnpm": ">=12"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint && eslint .",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "eval": "pnpm --filter api eval",
+    "prepare": "husky",
+    "demo:seed": "pnpm --filter api db:seed",
+    "e2e": "pnpm --filter web e2e",
+    "e2e:smoke": "pnpm --filter web e2e:smoke"
+  },
+  "devDependencies": {
+    "@aiinterviewer/config": "workspace:*",
+    "@commitlint/cli": "^21.2.4",
+    "@commitlint/config-conventional": "^21.2.4",
+    "@opentelemetry/api": "1.10.0",
+    "eslint": "^10.13.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.0",
+    "prettier": "^3.9.10",
+    "turbo": "^2.11.9",
+    "typescript": "~6.0.3",
+    "vite": "^8.3.4",
+    "vitest": "^5.0.5"
+  }
+}

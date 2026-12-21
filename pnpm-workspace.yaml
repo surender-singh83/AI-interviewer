@@ -1,0 +1,25 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+allowBuilds:
+  '@prisma/engines': true
+  '@scarf/scarf': false
+  # Optional native add-ons/postinstalls pulled in by testcontainers; pure-JS fallbacks are used.
+  cpu-features: false
+  protobufjs: false
+  ssh2: false
+  msgpackr-extract: false
+  esbuild: true
+  prisma: true
+  unrs-resolver: true
+minimumReleaseAgeExclude:
+  - '@commitlint/cli@21.2.4'
+  - '@commitlint/config-conventional@21.2.4'
+  - '@commitlint/ensure@21.2.4'
+  - '@commitlint/lint@21.2.4'
+  - '@commitlint/load@21.2.4'
+  - '@commitlint/rules@21.2.4'
+# F12-S13: pin patched versions of vulnerable transitive dependencies (pnpm audit).
+overrides:
+  body-parser@>=2.0.0 <2.4.0: ^2.4.0
+  cross-spawn@>=7.0.0 <7.1.1: ^7.1.1
