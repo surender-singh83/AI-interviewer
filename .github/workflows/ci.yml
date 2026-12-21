@@ -61,7 +61,7 @@ jobs:
       - run: pnpm turbo run test --filter=!@aiinterviewer/api
       # api unit + integration (Testcontainers uses the runner's Docker); fails under the gate.
       - run: pnpm turbo run test:coverage --filter=@aiinterviewer/api
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: api-coverage
@@ -133,7 +133,7 @@ jobs:
       - run: pnpm --filter web exec playwright install --with-deps chromium
       - name: Playwright
         run: pnpm --filter web exec playwright test --project=${{ github.event_name == 'schedule' && 'full' || 'smoke' }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-report
