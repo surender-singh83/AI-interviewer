@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Claude Code hooks are CommonJS scripts; the repo root is ESM (\"type\": \"module\").",
+  "type": "commonjs"
+}

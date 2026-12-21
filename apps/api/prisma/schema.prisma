@@ -1,0 +1,864 @@
+// Prisma schema for the API. Only apps/api touches the database.
+// Every tenant-owned model must carry `orgId` and be queried with it (CLAUDE.md, multi-tenancy).
+// The connection URL lives in prisma.config.ts (Prisma 7).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------------------------
+// F04 — Authentication & roles
+// Emails are stored lowercased (normalised in the service layer). Secret tokens are stored only
+// as SHA-256 hashes; the raw value exists only in the cookie / email link.
+// ---------------------------------------------------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  RECRUITER
+  VIEWER
+}
+
+enum UserStatus {
+  ACTIVE
+  DEACTIVATED
+}
+
+/// A customer company. Root of every tenant-owned record.
+model Organization {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String
+  /// F12-S8: candidate data with no activity for this many days is erased by the nightly job.
+  retentionDays Int      @default(365)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users        User[]
+  invites      UserInvite[]
+  jobs         Job[]
+  files        FileAsset[]
+  candidates   Candidate[]
+  applications Application[]
+  llmCalls     LlmCall[]
+  templates    InterviewTemplate[]
+  sessions     InterviewSession[]
+  evaluations  Evaluation[]
+  decisions    ApplicationDecision[]
+  reviewNotes  ReviewNote[]
+  auditLogs    AuditLog[]
+
+  @@map("organizations")
+}
+
+/// Recruiting staff account. Candidates never get a User (F06 uses invite tokens).
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  orgId        String     @db.Uuid
+  email        String     @unique
+  passwordHash String
+  name         String
+  role         UserRole   @default(RECRUITER)
+  status       UserStatus @default(ACTIVE)
+  lastLoginAt  DateTime?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  org                  Organization         @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  refreshTokens        RefreshToken[]
+  passwordResetTokens  PasswordResetToken[]
+  sentInvites          UserInvite[]         @relation("InvitedBy")
+  createdJobs          Job[]                @relation("JobCreatedBy")
+  uploadedFiles        FileAsset[]          @relation("FileCreatedBy")
+  sentInterviewInvites InterviewInvite[]    @relation("InterviewInviteSentBy")
+  createdTemplates     InterviewTemplate[]  @relation("TemplateCreatedBy")
+  approvedTemplates    InterviewTemplate[]  @relation("TemplateApprovedBy")
+  requestedEvaluations Evaluation[]         @relation("EvaluationRequestedBy")
+  scoreOverrides       ScoreOverride[]
+  decisions            ApplicationDecision[]
+  reviewNotes          ReviewNote[]
+
+  @@index([orgId])
+  @@map("users")
+}
+
+/// One row per issued refresh token. Rotation creates a new row in the same family; presenting an
+/// already-rotated token revokes the whole family (reuse detection).
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  /// Shared by every token descended from one login.
+  familyId  String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ip        String?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/// Pending invitation for a teammate to join an organisation with a given role.
+model UserInvite {
+  id          String    @id @default(uuid()) @db.Uuid
+  orgId       String    @db.Uuid
+  email       String
+  role        UserRole
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  invitedById String?   @db.Uuid
+  createdAt   DateTime  @default(now())
+
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  invitedBy User?        @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([orgId])
+  @@index([orgId, email])
+  @@map("user_invites")
+}
+
+// ---------------------------------------------------------------------------------------------
+// F05 — Jobs
+// ---------------------------------------------------------------------------------------------
+
+enum JobStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  ARCHIVED
+}
+
+enum Seniority {
+  JUNIOR
+  MID
+  SENIOR
+  LEAD
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERNSHIP
+}
+
+enum SkillCategory {
+  TECHNICAL
+  BEHAVIORAL
+  DOMAIN
+}
+
+enum InterviewDifficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum FileKind {
+  JOB_DESCRIPTION
+  RESUME
+}
+
+/// A role the organisation hires for; anchor for templates (F08) and candidates (F06).
+model Job {
+  id              String         @id @default(uuid()) @db.Uuid
+  orgId           String         @db.Uuid
+  createdById     String?        @db.Uuid
+  title           String
+  department      String?
+  location        String?
+  employmentType  EmploymentType @default(FULL_TIME)
+  seniority       Seniority
+  descriptionText String         @default("") @db.Text
+  status          JobStatus      @default(DRAFT)
+  jdFileId        String?        @unique @db.Uuid
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  org          Organization          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdBy    User?                 @relation("JobCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  jdFile       FileAsset?            @relation("JobDescriptionFile", fields: [jdFileId], references: [id], onDelete: SetNull)
+  skills       JobSkill[]
+  settings     JobInterviewSettings?
+  applications Application[]
+  templates    InterviewTemplate[]
+
+  @@index([orgId, status, updatedAt])
+  @@map("jobs")
+}
+
+model JobSkill {
+  id       String        @id @default(uuid()) @db.Uuid
+  jobId    String        @db.Uuid
+  name     String
+  category SkillCategory
+  /// 1 (nice to know) … 5 (critical); drives question allocation and score weighting.
+  weight   Int
+  mustHave Boolean       @default(false)
+  /// Display order within the job.
+  position Int
+
+  job              Job               @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  templateSections TemplateSection[]
+  rubricCriteria   RubricCriterion[]
+  skillScores      SkillScore[]
+
+  @@index([jobId])
+  @@map("job_skills")
+}
+
+model JobInterviewSettings {
+  jobId           String              @id @db.Uuid
+  durationMinutes Int                 @default(30)
+  maxQuestions    Int                 @default(8)
+  language        String              @default("en")
+  difficulty      InterviewDifficulty @default(MEDIUM)
+  allowFollowUps  Boolean             @default(true)
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@map("job_interview_settings")
+}
+
+/// An uploaded file. Bytes live in the StorageService under `storageKey`; reused by F06 (resumes).
+model FileAsset {
+  id            String   @id @default(uuid()) @db.Uuid
+  orgId         String   @db.Uuid
+  kind          FileKind
+  storageKey    String   @unique
+  originalName  String
+  mimeType      String
+  sizeBytes     Int
+  extractedText String?  @db.Text
+  createdById   String?  @db.Uuid
+  createdAt     DateTime @default(now())
+
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdBy User?        @relation("FileCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  jobJd     Job?         @relation("JobDescriptionFile")
+  resumeOf  Candidate?   @relation("CandidateResume")
+
+  @@index([orgId])
+  @@map("file_assets")
+}
+
+// ---------------------------------------------------------------------------------------------
+// F06 — Candidates, applications and interview invites
+// Candidate rows are PII: never log them. Erasing a candidate cascades to applications, invites
+// consent records and interview sessions with their transcripts (F09); the resume file is deleted by the
+// service together with its stored bytes.
+// ---------------------------------------------------------------------------------------------
+
+enum ApplicationStatus {
+  /// Attached to the job, no invite sent yet.
+  NEW
+  INVITED
+  IN_PROGRESS
+  COMPLETED
+  EVALUATED
+  REJECTED
+  ADVANCED
+  EXPIRED
+}
+
+/// A person being interviewed. Never a User: candidates sign in only through invite links.
+model Candidate {
+  id           String   @id @default(uuid()) @db.Uuid
+  orgId        String   @db.Uuid
+  firstName    String
+  lastName     String
+  /// Lowercased; unique per organisation (CSV import upserts by it).
+  email        String
+  phone        String?
+  resumeFileId String?  @unique @db.Uuid
+  /// Text extracted from the resume, input for personalised questions (F08/F09).
+  resumeText   String?  @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  org          Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  resumeFile   FileAsset?    @relation("CandidateResume", fields: [resumeFileId], references: [id], onDelete: SetNull)
+  applications Application[]
+
+  @@unique([orgId, email])
+  @@index([orgId, updatedAt])
+  @@map("candidates")
+}
+
+/// A candidate in one job's pipeline. `orgId` is denormalised so every query can be tenant-scoped.
+model Application {
+  id          String            @id @default(uuid()) @db.Uuid
+  orgId       String            @db.Uuid
+  jobId       String            @db.Uuid
+  candidateId String            @db.Uuid
+  status      ApplicationStatus @default(NEW)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  org         Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  job         Job                @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  candidate   Candidate          @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  invites     InterviewInvite[]
+  consents    ConsentRecord[]
+  sessions    InterviewSession[]
+  evaluations Evaluation[]
+  decisions   ApplicationDecision[]
+  reviewNotes ReviewNote[]
+
+  @@unique([jobId, candidateId])
+  @@index([orgId, jobId, status])
+  @@index([candidateId])
+  @@map("applications")
+}
+
+/// Interview link. Only the SHA-256 of the token is stored. At most one active invite per
+/// application: resending revokes the previous one.
+model InterviewInvite {
+  id            String    @id @default(uuid()) @db.Uuid
+  applicationId String    @db.Uuid
+  tokenHash     String    @unique
+  expiresAt     DateTime
+  sentAt        DateTime?
+  openedAt      DateTime?
+  /// Set when the candidate consents; the link cannot be used again.
+  usedAt        DateTime?
+  revokedAt     DateTime?
+  sentById      String?   @db.Uuid
+  createdAt     DateTime  @default(now())
+
+  application Application       @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  sentBy      User?             @relation("InterviewInviteSentBy", fields: [sentById], references: [id], onDelete: SetNull)
+  session     InterviewSession?
+
+  @@index([applicationId, createdAt])
+  @@map("interview_invites")
+}
+
+/// Evidence that the candidate accepted a given version of the interview consent text.
+model ConsentRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  applicationId  String   @db.Uuid
+  inviteId       String?  @db.Uuid
+  consentVersion String
+  acceptedAt     DateTime @default(now())
+  ip             String?
+  userAgent      String?
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+  @@map("consent_records")
+}
+
+// ---------------------------------------------------------------------------------------------
+// F07 — LLM usage tracking. One row per model call (ids and token counts only, never prompt or
+// completion text). Drives the per-org monthly budget and usage reports.
+// ---------------------------------------------------------------------------------------------
+
+enum LlmCallStatus {
+  OK
+  ERROR
+}
+
+model LlmCall {
+  id                 String        @id @default(uuid()) @db.Uuid
+  orgId              String        @db.Uuid
+  feature            String
+  promptId           String
+  promptVersion      Int
+  model              String
+  inputTokens        Int           @default(0)
+  outputTokens       Int           @default(0)
+  cacheReadTokens    Int           @default(0)
+  cacheWriteTokens   Int           @default(0)
+  latencyMs          Int
+  status             LlmCallStatus
+  /// Provider-neutral failure kind (rate_limited, timeout, refusal, ...).
+  errorCode          String?
+  /// The live interview this call belongs to (F09).
+  interviewSessionId String?       @db.Uuid
+  createdAt          DateTime      @default(now())
+
+  org                Organization        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  generatedTemplates InterviewTemplate[]
+  interviewSession   InterviewSession?   @relation(fields: [interviewSessionId], references: [id], onDelete: SetNull)
+  sessionMessages    SessionMessage[]
+
+  @@index([orgId, createdAt])
+  @@index([interviewSessionId])
+  @@map("llm_calls")
+}
+
+// ---------------------------------------------------------------------------------------------
+// F08 — Interview templates (question plan + rubric per job). Versioned per job; an APPROVED
+// version is immutable and editing it starts a new DRAFT. Job skills are replaced wholesale when a
+// recruiter edits them (F05), so sections and criteria keep a snapshot of the skill name and the
+// skill link is only a nullable convenience pointer.
+// ---------------------------------------------------------------------------------------------
+
+enum TemplateStatus {
+  /// Queued or running in the generation worker (F08-S4).
+  GENERATING
+  /// Generation failed; `errorCode` says why. The recruiter can generate again.
+  FAILED
+  DRAFT
+  APPROVED
+  SUPERSEDED
+}
+
+model InterviewTemplate {
+  id                   String         @id @default(uuid()) @db.Uuid
+  orgId                String         @db.Uuid
+  jobId                String         @db.Uuid
+  /// 1, 2, 3 … per job.
+  version              Int
+  status               TemplateStatus @default(GENERATING)
+  /// Provider-neutral failure kind when status is FAILED.
+  errorCode            String?
+  generatedByLlmCallId String?        @db.Uuid
+  createdById          String?        @db.Uuid
+  approvedById         String?        @db.Uuid
+  approvedAt           DateTime?
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  org                Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  job                Job                @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  generatedByLlmCall LlmCall?           @relation(fields: [generatedByLlmCallId], references: [id], onDelete: SetNull)
+  createdBy          User?              @relation("TemplateCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy         User?              @relation("TemplateApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  sections           TemplateSection[]
+  rubric             RubricCriterion[]
+  sessions           InterviewSession[]
+
+  @@unique([jobId, version])
+  @@index([orgId, jobId, status])
+  @@map("interview_templates")
+}
+
+model TemplateSection {
+  id                String  @id @default(uuid()) @db.Uuid
+  templateId        String  @db.Uuid
+  order             Int
+  skillId           String? @db.Uuid
+  /// Snapshot of the skill name at generation time (null for general sections, e.g. intro).
+  skillName         String?
+  title             String
+  timeBudgetMinutes Int
+
+  template  InterviewTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  skill     JobSkill?          @relation(fields: [skillId], references: [id], onDelete: SetNull)
+  questions TemplateQuestion[]
+  sessions  InterviewSession[] @relation("SessionCurrentSection")
+
+  @@index([templateId, order])
+  @@map("template_sections")
+}
+
+model TemplateQuestion {
+  id              String              @id @default(uuid()) @db.Uuid
+  sectionId       String              @db.Uuid
+  order           Int
+  text            String              @db.Text
+  /// What the question is meant to find out.
+  intent          String              @db.Text
+  difficulty      InterviewDifficulty
+  expectedSignals String[]
+  followUpHints   String[]
+  isAiGenerated   Boolean             @default(true)
+  editedByUser    Boolean             @default(false)
+  /// Possible protected-characteristic problems (F08-S5): ComplianceFlag[] from packages/shared.
+  complianceFlags Json                @default("[]")
+
+  section  TemplateSection    @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  sessions InterviewSession[] @relation("SessionCurrentQuestion")
+  messages SessionMessage[]
+
+  @@index([sectionId, order])
+  @@map("template_questions")
+}
+
+/// What a 1 / 3 / 5 answer looks like for one skill; F10 scores against it.
+model RubricCriterion {
+  id          String  @id @default(uuid()) @db.Uuid
+  templateId  String  @db.Uuid
+  skillId     String? @db.Uuid
+  /// Snapshot of the skill name at generation time.
+  skillName   String
+  description String  @db.Text
+  level1      String  @db.Text
+  level3      String  @db.Text
+  level5      String  @db.Text
+  /// 1 … 5, copied from the job skill; drives score aggregation in F10.
+  weight      Int
+
+  template    InterviewTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  skill       JobSkill?         @relation(fields: [skillId], references: [id], onDelete: SetNull)
+  skillScores SkillScore[]
+
+  @@index([templateId])
+  @@map("rubric_criteria")
+}
+
+// ---------------------------------------------------------------------------------------------
+// F09 — Live interview sessions. One session per interview invite (= one attempt); resending an
+// invite after an abandoned attempt starts a new session. The server is authoritative for state
+// and time. Messages and events are PII (transcripts): never log their content. Sessions cascade
+// from the application, so erasing a candidate erases their transcripts.
+// ---------------------------------------------------------------------------------------------
+
+enum SessionStatus {
+  NOT_STARTED
+  ACTIVE
+  PAUSED
+  COMPLETED
+  ABANDONED
+  TERMINATED
+}
+
+enum SessionEndReason {
+  /// Every planned question was covered.
+  QUESTIONS_EXHAUSTED
+  /// The template's total duration ran out.
+  TIME_UP
+  /// The candidate ended the interview early.
+  CANDIDATE_ENDED
+  /// No candidate activity for longer than the abandon timeout.
+  INACTIVITY
+  /// Ended by the system for a policy violation (e.g. repeated manipulation attempts).
+  POLICY_VIOLATION
+}
+
+enum SessionMessageRole {
+  INTERVIEWER
+  CANDIDATE
+  SYSTEM
+}
+
+enum SessionEventType {
+  TAB_HIDDEN
+  TAB_VISIBLE
+  PASTE
+  RECONNECT
+  TIME_WARNING
+  PAUSED
+  RESUMED
+}
+
+model InterviewSession {
+  id                 String            @id @default(uuid()) @db.Uuid
+  orgId              String            @db.Uuid
+  applicationId      String            @db.Uuid
+  /// The invite whose link started this attempt; one session per invite.
+  inviteId           String            @unique @db.Uuid
+  /// The APPROVED template version in force when the session was created (immutable).
+  templateId         String            @db.Uuid
+  status             SessionStatus     @default(NOT_STARTED)
+  /// Job interview settings frozen when the session is created, so edits to the job cannot
+  /// change the rules or the timer of a running interview.
+  durationMinutes    Int
+  allowFollowUps     Boolean
+  startedAt          DateTime?
+  endedAt            DateTime?
+  endReason          SessionEndReason?
+  currentSectionId   String?           @db.Uuid
+  currentQuestionId  String?           @db.Uuid
+  /// Interview time used before `activeSince` (time spent PAUSED does not count).
+  elapsedSeconds     Int               @default(0)
+  /// When the current ACTIVE stretch began; null unless ACTIVE. Live elapsed time is
+  /// `elapsedSeconds + (now - activeSince)`.
+  activeSince        DateTime?
+  /// Last candidate activity (answer, reply, reconnect; not telemetry); drives pause/abandon.
+  lastActivityAt     DateTime?
+  /// Next `SessionMessage.seq` to assign; incremented in the same transaction as the insert.
+  nextSeq            Int               @default(1)
+  /// F09-S14 outbox: when the evaluation job (F10) was queued for this COMPLETED session. Null
+  /// on a completed session = still to queue; the timer sweep retries it.
+  evaluationQueuedAt DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  org             Organization      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  application     Application       @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  invite          InterviewInvite   @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  /// NoAction (checked at statement end): a job/org cascade that removes both still succeeds,
+  /// while deleting a template that has sessions on its own is refused.
+  template        InterviewTemplate @relation(fields: [templateId], references: [id], onDelete: NoAction)
+  currentSection  TemplateSection?  @relation("SessionCurrentSection", fields: [currentSectionId], references: [id], onDelete: SetNull)
+  currentQuestion TemplateQuestion? @relation("SessionCurrentQuestion", fields: [currentQuestionId], references: [id], onDelete: SetNull)
+  messages        SessionMessage[]
+  events          SessionEvent[]
+  llmCalls        LlmCall[]
+  evaluations     Evaluation[]
+
+  @@index([orgId, status])
+  @@index([applicationId])
+  @@index([templateId])
+  @@index([status, lastActivityAt])
+  @@index([status, evaluationQueuedAt])
+  @@map("interview_sessions")
+}
+
+/// One transcript entry. `seq` is the authoritative order (1, 2, 3 … per session).
+model SessionMessage {
+  id                 String             @id @default(uuid()) @db.Uuid
+  sessionId          String             @db.Uuid
+  seq                Int
+  role               SessionMessageRole
+  content            String             @db.Text
+  /// The planned question this message asks or answers (null for intro, wrap-up, system notes).
+  templateQuestionId String?            @db.Uuid
+  isFollowUp         Boolean            @default(false)
+  /// The model call that wrote an INTERVIEWER message.
+  llmCallId          String?            @db.Uuid
+  createdAt          DateTime           @default(now())
+
+  session          InterviewSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  templateQuestion TemplateQuestion? @relation(fields: [templateQuestionId], references: [id], onDelete: SetNull)
+  llmCall          LlmCall?          @relation(fields: [llmCallId], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, seq])
+  @@map("session_messages")
+}
+
+/// Client telemetry and server-side lifecycle events, shown to recruiters in F11.
+model SessionEvent {
+  id        String           @id @default(uuid()) @db.Uuid
+  sessionId String           @db.Uuid
+  type      SessionEventType
+  /// Small, non-PII details (e.g. `{ "minutesLeft": 5 }`, `{ "chars": 120 }`); never pasted text.
+  payload   Json             @default("{}")
+  createdAt DateTime         @default(now())
+
+  session InterviewSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@map("session_events")
+}
+
+// ---------------------------------------------------------------------------------------------
+// F10 — Evaluation. AI scores are decision support only: people review them and make every
+// decision. Rationales and evidence quotes are transcript-derived PII: never log them. A re-run
+// creates a new Evaluation; the newest one per application is current, older ones stay as history.
+// ---------------------------------------------------------------------------------------------
+
+enum EvaluationStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum Recommendation {
+  STRONG_YES
+  YES
+  MAYBE
+  NO
+}
+
+enum ScoreConfidence {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+model Evaluation {
+  id               String           @id @default(uuid()) @db.Uuid
+  orgId            String           @db.Uuid
+  applicationId    String           @db.Uuid
+  sessionId        String           @db.Uuid
+  status           EvaluationStatus @default(PENDING)
+  /// Provider-neutral failure kind when FAILED (e.g. AI_UNAVAILABLE, NO_RUBRIC).
+  errorCode        String?
+  /// Weighted mean (1.00 … 5.00) of the scored skills, computed in code; null when nothing could
+  /// be scored. Recomputed after an override; `aiOverallScore` keeps the AI's original.
+  overallScore     Float?
+  aiOverallScore   Float?
+  /// Derived in code from the overall score and must-have skills; null with insufficient data.
+  recommendation   Recommendation?
+  aiRecommendation Recommendation?
+  /// Too little of the interview could be scored for an overall result.
+  insufficientData Boolean          @default(false)
+  summary          String?          @db.Text
+  strengths        String[]
+  concerns         String[]
+  /// Models and prompt versions used, for reproducibility (e.g. "skill-score@v1 evaluation-summary@v1").
+  modelVersion     String?
+  promptVersion    String?
+  /// The recruiter who asked for a re-run; null for the automatic run after the interview.
+  requestedById    String?          @db.Uuid
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  org         Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  application Application      @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  session     InterviewSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestedBy User?            @relation("EvaluationRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  skillScores SkillScore[]
+
+  @@index([orgId, applicationId, createdAt])
+  @@index([sessionId, createdAt])
+  @@map("evaluations")
+}
+
+/// One rubric criterion (= one job skill) of an evaluation.
+model SkillScore {
+  id                String           @id @default(uuid()) @db.Uuid
+  evaluationId      String           @db.Uuid
+  rubricCriterionId String?          @db.Uuid
+  skillId           String?          @db.Uuid
+  /// Snapshots at evaluation time, so later job edits do not change the record.
+  skillName         String
+  weight            Int
+  mustHave          Boolean          @default(false)
+  /// Current score 1 … 5 (after any override); null = insufficient data (never scored as 1).
+  score             Int?
+  /// The AI's score, kept when a recruiter overrides it.
+  aiScore           Int?
+  confidence        ScoreConfidence?
+  rationale         String           @db.Text
+  /// Verified quotes: [{ messageId, seq, quote }] from candidate messages of the transcript.
+  evidence          Json             @default("[]")
+  /// Quotes the model gave that were not found in the transcript and were dropped.
+  rejectedEvidence  Int              @default(0)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  evaluation      Evaluation       @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+  rubricCriterion RubricCriterion? @relation(fields: [rubricCriterionId], references: [id], onDelete: SetNull)
+  skill           JobSkill?        @relation(fields: [skillId], references: [id], onDelete: SetNull)
+  overrides       ScoreOverride[]
+
+  @@index([evaluationId])
+  @@map("skill_scores")
+}
+
+/// Audit record of a recruiter changing a skill score (who, when, why). Never edited or deleted
+/// on its own.
+model ScoreOverride {
+  id           String   @id @default(uuid()) @db.Uuid
+  skillScoreId String   @db.Uuid
+  userId       String   @db.Uuid
+  oldScore     Int?
+  newScore     Int
+  reason       String   @db.Text
+  createdAt    DateTime @default(now())
+
+  skillScore SkillScore @relation(fields: [skillScoreId], references: [id], onDelete: Cascade)
+  /// NoAction: a user with overrides cannot be deleted (deactivate instead). This also blocks a plain
+  /// organisation delete: remove the audit rows first (see scripts/seed-demo.ts).
+  user       User       @relation(fields: [userId], references: [id], onDelete: NoAction)
+
+  @@index([skillScoreId, createdAt])
+  @@map("score_overrides")
+}
+
+// --- F11: hiring decisions and review notes ---
+
+enum HiringDecision {
+  /// Moves the application to ADVANCED.
+  ADVANCE
+  /// Moves the application to REJECTED.
+  REJECT
+  /// Reviewed, no move yet; the status is unchanged.
+  HOLD
+}
+
+/// A human hiring decision on an application (append-only; the newest one is current). AI scores
+/// are decision support only: this record is the decision.
+model ApplicationDecision {
+  id            String         @id @default(uuid()) @db.Uuid
+  orgId         String         @db.Uuid
+  applicationId String         @db.Uuid
+  decision      HiringDecision
+  note          String?        @db.Text
+  decidedById   String         @db.Uuid
+  createdAt     DateTime       @default(now())
+
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  application Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  /// NoAction: a user with decisions cannot be deleted (deactivate instead). Like score overrides,
+  /// this blocks a plain organisation delete until the audit rows are removed first.
+  decidedBy   User         @relation(fields: [decidedById], references: [id], onDelete: NoAction)
+
+  @@index([orgId, applicationId, createdAt])
+  @@index([orgId, createdAt])
+  @@map("application_decisions")
+}
+
+/// A reviewer's free-text note on an application (append-only).
+model ReviewNote {
+  id            String   @id @default(uuid()) @db.Uuid
+  orgId         String   @db.Uuid
+  applicationId String   @db.Uuid
+  authorId      String   @db.Uuid
+  body          String   @db.Text
+  createdAt     DateTime @default(now())
+
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  application Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  /// NoAction, as for decisions.
+  author      User         @relation(fields: [authorId], references: [id], onDelete: NoAction)
+
+  @@index([orgId, applicationId, createdAt])
+  @@map("review_notes")
+}
+
+// --- F12: audit trail ---
+
+enum AuditActorType {
+  USER
+  CANDIDATE
+  SYSTEM
+}
+
+/// Append-only record of a sensitive action (who did what to which record). Never updated or
+/// deleted by the app. Holds ids, never names, emails or transcript text; `actorId` has no foreign
+/// key so the record outlives the user or candidate it names.
+model AuditLog {
+  id           String         @id @default(uuid()) @db.Uuid
+  orgId        String         @db.Uuid
+  actorType    AuditActorType
+  actorId      String?        @db.Uuid
+  action       String
+  resourceType String
+  resourceId   String?        @db.Uuid
+  /// Small non-PII details (e.g. { "decision": "ADVANCE" }).
+  metadata     Json           @default("{}")
+  ip           String?
+  createdAt    DateTime       @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, createdAt])
+  @@index([orgId, actorId, createdAt])
+  @@index([orgId, resourceType, resourceId, createdAt])
+  @@map("audit_logs")
+}

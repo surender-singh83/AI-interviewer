@@ -1,0 +1,17 @@
+# F12-S13 — secret scanning. Default rules plus an allowlist for known, fake test values.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documented placeholders and test-only values"
+paths = [
+  '''(^|/)\.env\.example$''',
+  '''(^|/)pnpm-lock\.yaml$''',
+  '''(^|/)__snapshots__/''',
+]
+stopwords = [
+  "correct-horse-battery",
+  "demo-password-2026",
+  "test-secret-test-secret",
+  "another-secret-another-secret",
+]

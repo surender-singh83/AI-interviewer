@@ -1,0 +1,2 @@
+-- Baseline migration (F02-S6): intentionally empty.
+-- Establishes migration history before the first models land in F04.
